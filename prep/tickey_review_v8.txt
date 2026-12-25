@@ -1,0 +1,24 @@
+VERDICT: PASS
+
+仅做了本地静态比对与 CPU 校验（bash -n、py_compile 通过，纯 LF），未联网、未启动沙箱、未提交作业。
+
+核对结果
+- tickey_v8_clean_cispo.sh：8805B，sha256=653e6268…0ef9a，与来件一致，bash -n 通过。
+- qwen35_core.py：34663B，sha256=26807c5c…ac63e，相对 V7 终版（uploads_v71，3b74ddde…）仅 5 处增量：新增 lean_check_calls 计数/回传，proved 分支去掉 query 加分（改纯 +1.0），新增失败且 lean_check_calls==0&&used_lean_query>0 罚 -0.03，tie-break 去掉 query 奖励并收紧（0.05+0.03×haves，上限 0.15），valid_tool_calls>0 改为 lean_check_calls>0。新增字段在两处轨迹导出均有赋值，无 KeyError 路径；worker 与 master 共用同一份 core，远端线也生效。
+- master_v8_clean_cispo.py：35712B，sha256=771e2fb0…fcf403，实际是近乎重写（不止声称的 3 点）。
+
+关键增量复核
+1) 数据加载与过滤：从挂载 :7 读 synth，按 source 精确匹配 v7_real_lean_query_error_repair 与含 have_sorry 的两类（v7_synth_official.py 里 source 名对得上），proactive 全部丢弃。由于每任务每桶至多 1 条、共 292 题且 V7 总计 779 条，反推两类各 ≥195 条，故 >=100 的断言安全；golden >=100 对应 111 条。v7_golden 断言“111 条”里可能含 V6 种子 59（V7 把种子写进了同一导出文件），不影响正确性，只是注释口径。
+2) 零泄漏：5 个池子（v7_golden/reactive/subgoal/sft_v6/rl_pool_tier3）统一用 extract_stmt_from_record 做 id + norm_stmt 双断言；held_in_292 也在合成前查了 eval50。与 V7 原逻辑等价且更整齐。
+3) Phase 1/2/3 参数与声明一致：RFT 24×16（9+3+2+2）、lr 1.6e-5→6e-6；RL lr 6e-6、eps_high 0.20、mu_epochs 2；Phase 3 max_gpu_batch=13、max_seq=12800，经 effective_gpu_batch_cap（>11500 截 13）后确为 13，与 V7 实测过的配置相同。rank_key 用 +0.8×train10_any_solved。
+
+非阻塞提示（不影响通过）
+- 文件开头注释称 V8 相对 V7“仅做 3 类精确改动”不准确：实际还做了种子 42→2026、删除 Preflight #3/#4（VRAM 门禁，靠 Phase 3 已验证配置兜底）、删掉启动时包内必填文件清单检查、去掉 causal-conv1d 可选安装、去掉 worker 未就绪告警、简化多处日志；这些都不影响正确性，但预检兜底比 V7 弱了。
+- 去刷查只作用于合成轨迹；V7 的 111 条 golden（来源 tag 含 used_lean_query）里仍可能夹带首轮主动 lean_query 的轨迹，Phase 1 又以 9/16 的权重回放 golden。若想彻底清掉该行为，建议再按“首条 assistant 工具调用是 lean_query”过滤 golden（非必须，RL 奖励端已归零）。
+- V8 启动仍在运行时重跑整套 synthesize_v7_official_assets，query/subgoal 生成完即丢弃，白花约 60–75s。
+- 断言 len(curriculum_rl_states)>=100（V7 只要求 >=50）无本地数据可直接核对，若 V7 实际 tier 数不足会在启动即 fail-loud；正常应远超 100。
+
+文件可提交。后续同一件事追问加 tickey ask -c。
+Uploaded /workspace/inbox/2612230909-94c7/tickey_v8_clean_cispo.sh (9 KB, sha256 653e6268487d…)
+Uploaded /workspace/inbox/2612230909-94c7/qwen35_core.py (34 KB, sha256 26807c5cfb4a…)
+Uploaded /workspace/inbox/2612230909-94c7/master_v8_clean_cispo.py (35 KB, sha256 771e2fb07b45…)

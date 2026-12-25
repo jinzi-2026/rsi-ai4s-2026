@@ -1,0 +1,9 @@
+{
+  "save_name": "lean-prover-sft-v5-64k",
+  "base_model": "Qwen/Qwen3.5-4B",
+  "sampler_uri": "trio://run_p910ds7i3pbw/sampler_weights/lean-prover-sft-v5-64k",
+  "state_uri": "trio://run_p910ds7i3pbw/weights/lean-prover-sft-v5-64k",
+  "swanlab_url": "https://swanlab.cn/@xingyuan/rsi-ai4s-2026-lean/runs/609yms3o",
+  "steps_completed": 52,
+  "elapsed_seconds": 951.4
+}

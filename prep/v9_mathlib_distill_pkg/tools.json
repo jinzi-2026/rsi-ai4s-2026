@@ -1,0 +1,68 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "lean_check",
+      "description": "把证明拼回本题的定理陈述，用 Lean 4（Mathlib v4.36.0）编译并返回结果。proof 只写 `:= by` 之后的策略块。可以用 sorry 占位，工具返回每个 sorry 处待证的目标；含 sorry 的证明不算证完。返回 status（proved / incomplete / error）、messages（报错和警告，行号相对于 proof，从 1 起）、goals（sorry 处的目标），proved 时还返回 axioms。单次运行限时 300 秒、限内存 6 GB。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "proof": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20000,
+            "description": "证明的策略块（`:= by` 之后的内容），1-20000 字符。"
+          }
+        },
+        "required": [
+          "proof"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "lean_query",
+      "description": "在已加载 Mathlib 的环境中运行一段 Lean 代码，用来查引理和试验，例如 `#check Nat.Prime.two_le`、`example (a b : ℕ) : a + b = b + a := by exact?`。不能访问本题的定理陈述，不能包含 import。返回 messages。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000,
+            "description": "Lean 代码，1-5000 字符，不能包含 import。"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "submit",
+      "description": "提交本次作答的证明（`:= by` 之后的策略块）。每次作答只能成功提交一次，提交后本次作答结束，不返回是否证完；平台会用同一版本的 Lean 重新编译核验。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "proof": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20000,
+            "description": "证明的策略块（`:= by` 之后的内容），1-20000 字符。"
+          }
+        },
+        "required": [
+          "proof"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+]

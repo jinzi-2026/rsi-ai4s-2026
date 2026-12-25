@@ -1,0 +1,52 @@
+{
+  "eval50_holdout_count": 50,
+  "total_seeds": 2231,
+  "tier1_official_train": 292,
+  "tier2_minif2f_valid": 191,
+  "tier3_goedel_curated": 1748,
+  "zero_holdout_overlap_verified": true,
+  "zero_test_touched": true,
+  "files": {
+    "distill_seeds_v5.jsonl.gz": {
+      "size_bytes": 446520,
+      "sha256": "b2f5a3439b398fd2acc4fe31824cefad6454b53c17611d3a018f6413401ac15e"
+    },
+    "distill_worker.py": {
+      "size_bytes": 18435,
+      "sha256": "85be57d718d2a2618f793bd1042de78d626ba42a078da209770968c431ecdf35"
+    },
+    "dl_model.py": {
+      "size_bytes": 1456,
+      "sha256": "57b795807435351e7dfe9283b1145807706b925fad35c5d0008e578c84c77a80"
+    },
+    "exact_repl_verifier.py": {
+      "size_bytes": 17055,
+      "sha256": "1fa6cbc0a9be1db8a2f62a7967e11303aed4647e1f9796c9877814a3005bd9a6"
+    },
+    "merge_trajs.py": {
+      "size_bytes": 3184,
+      "sha256": "edcd21dab1925ac530e34fa794b9142189fba31d4d5ef1bf414fc83157569b30"
+    },
+    "preflight_repl.py": {
+      "size_bytes": 1263,
+      "sha256": "3b1f394f26ee3fe9552cfced78657cd00a3fa6a87c3135d47207887d7ccc38a6"
+    },
+    "sync_snapshots.py": {
+      "size_bytes": 1002,
+      "sha256": "28a7f007239ad2bb469fd60ea470091a22ae4fbbbc4536dd0c05406b4a065e23"
+    },
+    "system.md": {
+      "size_bytes": 1923,
+      "sha256": "b94ab4fef346211abc91e51dbf8ebe8255ba6fbd477f5060aa7d2bd14b697ea8"
+    },
+    "tokens.py": {
+      "size_bytes": 5970,
+      "sha256": "b039112caa07a8eaa3e398cdc592ee0fb47a2c5b7705ab2fe76fc218680962fd"
+    },
+    "tools.json": {
+      "size_bytes": 2435,
+      "sha256": "b1866a2172c5f951fe506539bbaa5e9a0979f8b9581d2c9afeab11101b38cccb"
+    }
+  },
+  "package_version": "v4"
+}

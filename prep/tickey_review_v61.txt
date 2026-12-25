@@ -1,0 +1,25 @@
+[12-22 13:10] Claude Code 账号不可用，改由 DSH（DeepSeek） 接着做
+
+VERDICT: PASS
+
+我仅对 v6.1 做了纯静态增量审查和本地 CPU 校验，没有联网、没有启动沙箱、没有提交任何作业。
+
+核对结果
+- tickey_v6_sft_cispo_3gpu.sh：9250B，sha256=6bbb8cf97d0a7b62450a8505c7d02d85021ec8e0a54f5276e85c9d6ba5d3b94c，纯 LF，bash -n 通过。
+- qwen35_core.py (c32f7a1c…)、master_sft_cispo.py (99027890…)：py_compile 通过，与上传包内副本逐字节一致；rl_worker_daemon.py、tokens.py、exact_repl_verifier.py 等相对 v6.0 未改动。相对 v6.0 只有这三份文件做了增量修改（dl_model.py 仅把 endpoint 顺序改成官方优先，无影响）。
+
+三项增量修复核实
+1) qwen35_core.py：对照本机 transformers 5.27.1 源码，Qwen3_5TextModel 及其 DecoderLayer（GradientCheckpointingLayer）支持 checkpointing；梯度开启时才 enable，finally 在 forward 后立即 disable。checkpoint 在 forward 时已把 partial(forward) 存入计算图，backward 重算不读模块标志，因此禁用不影响本次反向，也不影响 use_cache=True 的生成路径（生成走 eval + no_grad，条件不成立）。所有训练调用点（SFT 451、CISPO 570/591、两次 preflight 130/157）都在 peft_model.train() 后，checkpointing 会真正生效；RL 在 eval 旧 logp 之后有 peft_model.train() 恢复。peft_model.enable_input_require_grads() 在 peft>=0.15 存在。stop_ids 排除 unk_token_id 的写法对 unk_token_id=None 安全。
+2) master_sft_cispo.py：Preflight #3 用 10,240 token / 4,096 active 做真反向并断言 peak_gb<45，发生在优化器创建之前，失败即 master 非零退出并走 finish 导出。数据断言在挂载包实测通过：SFT 1297 条、RL 475 题（≥20）、bench50 50 题；bench_eval50 与 rl_pool/sft_raw 按 id 重叠 0，与 rl_pool 按归一化 statement 重叠也为 0。
+3) shell：USE_HUB_KERNELS=0 在 transformers 5.27 的 is_env_variable_true 判定下确实为关闭（"0" 不在 true 集合），且随后 pip uninstall -y kernels 双保险；expandable_segments:True 生效在 worker/master 启动前；finish() 拷贝 w*.log 时 RESULTS_DIR 早在注册 trap 前已创建，无匹配通配符时安全跳过；flash-linear-attention 安装仍带 || true 非致命。
+
+非阻塞提示（不影响本次提交）
+- transformers 5.27 把 gradient_checkpointing_enable/disable 标为弃用别名（只打 FutureWarning）；且 disable 时仅在内层 text 模型带 _hf_peft_config_loaded 标记时移除 input-require-grads hook，若该标记不在内层模型上，每次训练调用会多挂一个幂等 hook（仅微小开销），以后可改用 activation_checkpointing_enable/disable。
+- fla 包一旦装上，transformers 的 use_kernel_func_from_hub_with_fallback 会优先走 fla 的 chunk/fused_recurrent kernel 而非纯 PyTorch 回退，这是行为变化；解析失败或参数不支持会回退，真不兼容也会在 Preflight #2 立刻暴露，风险低但需知情。且该 pip 安装未加 --only-binary，90s 超时非致命。
+- Preflight #3 的 active token 只有 4,096，而 v6.0 实际 SFT 长样本 active 可能接近 9.5k，FP32 lm_head chunk 反向每 chunk 约 0.5GB 保留，真实峰值可能比门禁测量高约 5–6GB；80GB 卡余量仍充足，若要更严可把 stress_mask 的 active 段加到 ~9,500。
+- bench_eval50 的 id 是 train_058 这类格式、SFT id 带 _dir 后缀，运行时 id 断言本身偏弱（statement 级零重叠我已在本地复核为 0）。
+
+下次同样审查直接用 tickey 命令行发请求即可；接着上一轮追问可加 tickey ask -c。
+Uploaded /workspace/inbox/2612220510-6286/tickey_v6_sft_cispo_3gpu.sh (9 KB, sha256 6bbb8cf97d0a…)
+Uploaded /workspace/inbox/2612220510-6286/qwen35_core.py (26 KB, sha256 c32f7a1cac35…)
+Uploaded /workspace/inbox/2612220510-6286/master_sft_cispo.py (31 KB, sha256 99027890a972…)

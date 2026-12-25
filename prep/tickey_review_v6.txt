@@ -1,0 +1,23 @@
+[12-22 12:38] Claude Code 账号不可用，改由 DSH（DeepSeek） 接着做
+
+VERDICT: PASS
+
+我已核对四份附件，并做了纯静态审查和本地 CPU 验证（没有启动沙箱、没有联网、没有提交任何 GPU 作业）：
+- tickey_v6_sft_cispo_3gpu.sh：8849B，sha256 为 96bbcb6264110673c62d7bd690aeb6fa1f5b7e4245702b1e97475079dbd43d52，纯 LF 换行；bash -n 语法检查通过。
+- master_sft_cispo.py（dd533f30…）、qwen35_core.py（a2484198…）、rl_worker_daemon.py（471b7a09…）：py_compile 通过。这三份文件与已挂载 v6 包里的同名副本逐字节一致。
+
+核心结论
+1) Shell 防护方面：set -u / set +e / set +o pipefail，TERM、INT 信号由 trap 转入 finish()；finish() 会 kill 并 wait 后台 worker 与心跳进程，随后执行 sync_snapshots、写 results/exit_codes.json 并 exit 0；启动时先写 RUNNING 兜底；所有阶段的 rc 变量都有初值。没有阻塞缺陷。
+2) 零泄漏（数据隔离）方面：挂载包实测 SFT 1297 行、RL 475 题、bench_eval50 50 题，与 manifest 一致。bench_eval50 与 SFT、RL 之间按 id、归一化定理陈述（去掉证明体、注释和 sorry）、定理名三种口径核对，重叠均为 0（official_train10 与 minif2f_val40 两组拆分各自也为 0）。SFT 与 RL 之间有 405 条归一化陈述重叠，因为两者同属训练集，属预期行为，不构成泄漏。golden 仅由 RL 模式 rollout（rl_pool 内题目）写入；bench_eval50 的结果不进入 golden_buffer_samples 和评分盘。
+3) Qwen3.5 适配方面：对照本机 transformers 5.27.1 的 modeling_qwen3_5.py 核实：Qwen3_5Model.language_model / visual / lm_head、Qwen3_5ForCausalLM、BaseModelOutputWithPast.cache 均存在；12 个 LoRA 目标名（q/k/v/o_proj、in_proj_qkv/z/b/a、out_proj、gate/up/down_proj）全部能匹配到实际模块；Qwen3_5ForConditionalGeneration 的 language_model+lm_head 在 meta 构造下移入 CausalLM 后无残留 meta 参数或 buffer。本地 CPU 冒烟（tiny Qwen3_5 配置）验证了连续批生成加缓存 decode 与全序列重算的 logprob 最大误差 4.8e-7，反向梯度正常，纯 PyTorch 的 DeltaNet/conv 回退路径可用（fla-core 安装失败确实非致命）。
+4) 训练逻辑方面：仅 active assistant token 参与 loss；clip 截断与 gen_logps 同步截断对齐；CISPO 只做上截断 (1+eps_high) detach、无下截断；rollback 与 best 权重原子保存（os.replace）；Master/Worker 通过 task/done 文件原子交换且 task_id 校验，未见明显竞态或路径穿越/命令注入风险。
+
+非阻塞建议（不影响本次提交）
+- lm_head “<0.6 GB” 的说法偏乐观：vocab 248,320 时，单个 512-token chunk 的 FP32 logits 就约 0.5 GB，另有 FP32 权重副本（hidden 2560 时约 2.5 GB），且反向会按 chunk 保留 log_softmax 输出；80GB 卡仍够用，但长序列不要按 0.6GB 预估。
+- master 启动时没有重新断言数据集零重叠，只依赖离线清单；另外 official_test_100 与 miniF2F-test 226 不在挂载包内，本轮只能复核 bench_eval50 与 SFT/RL 的零重叠。建议加几行启动断言（id + 归一化哈希）更稳妥。
+- 若分词过滤后 sft_samples 为空，或 rl_pool 唯一题数 < problems_per_gen（12），会分别触发 IndexError 或死循环；建议加 len>0 断言。
+- 小点：worker 等待 1800s 超时后静默丢弃分片且无日志；finish 在 TERM 收尾时不拷贝 w*.log 到 results；stop token 的 convert_tokens_to_ids 建议排除 unk id。
+Uploaded /workspace/inbox/2612220438-ff94/tickey_v6_sft_cispo_3gpu.sh (9 KB, sha256 96bbcb626411…)
+Uploaded /workspace/inbox/2612220438-ff94/qwen35_core.py (26 KB, sha256 a2484198a2b1…)
+Uploaded /workspace/inbox/2612220438-ff94/master_sft_cispo.py (30 KB, sha256 dd533f30eea4…)
+Uploaded /workspace/inbox/2612220438-ff94/rl_worker_daemon.py (5 KB, sha256 471b7a0957f0…)

@@ -1,0 +1,32 @@
+VERDICT: FAIL
+
+本轮只做纯静态增量审查和本地 CPU 校验：没有联网，没有启动沙箱，没有提交任何 GPU 作业。
+
+核对结果
+- tickey_v7_curriculum_cispo.sh：9686B，sha256=894d22cbbac4e4a65c4cf4baae0efb1040d05a8ed928c7f1a56130ec79a8a660（与你给的一致），纯 LF，bash -n 通过。
+- qwen35_core.py、v7_synth_official.py、master_v7_curriculum_cispo.py、rl_worker_daemon.py：py_compile 通过，纯 LF，与上传包内副本逐字节一致；其余数据文件（held_in_official_293/sft_v6/v6_golden_59/rl_pool_v6/bench_eval50）未改动，均已挂载齐全。
+
+阻断项（1 条，必须改）
+- qwen35_core.py:156 新增的 `assert matched >= 500` 会必然失败。Qwen3.5-4B 文本模型是 32 层混合结构（8 层 FullAttention×4 投影 + 24 层 GatedDeltaNet×5 投影 + 32 层 MLP×3 投影 = 248 个 LoRA 模块），每个模块 lora_A + lora_B 共 496 个 LoRA 张量（用本机 transformers 5.27.1 的 32 层 Qwen3_5TextConfig 实测模块数也是 248）。save_lora_atomic 只保存 requires_grad 的 496 个键，因此每次 load_lora_into 都会得到 matched=496 < 500 并抛 AssertionError。
+  后果：① rl_worker_daemon 在第一个 wave 就 load 失败，done 写 ok=False，master 只拿到 W0 的 1/4 分片结果继续跑，bench_eval50 的 mean/pass@1 变成只按约 1/4 任务统计，后续“冠军”判断全部失真；② master 在 Bridge Guard 回滚、RL 回滚和 Phase 3 开头的 `load_lora_into(peft_model, best_overall_pt)` 同样会崩，MASTER_NONZERO_RC，终轮 50×4 竞赛预算评测和 winning_recipe_v7.json 都出不来。
+  修法：改成 `assert matched == len(st) and matched > 0`（或阈值降到 ≤496/400），不要写死 500。
+
+四项增量我核对过的部分
+1) 热启动：PeftModel.from_pretrained(is_trainable=True) + compute_lora_norms 的 lora_b_norm_sum > 0.1 门禁逻辑成立（零初始化 B 为 0）；shell 用 find adapter_model.safetensors 定位 INIT_ADAPTER_DIR 并 export 给 master/worker，一致。小瑕疵：load_qwen35_text_lora 文档写返回 3 元组，实际返回 2 元组 + _warm_info 属性，不影响运行。
+2) v7_synth_official.py：在 held_in_official_293（实测 292 条，manifest 也写 292，名字叫 293 而已）上本地纯静态复算：292 条 reference_proof 全部通过 proof_problem(allow_sorry=False)，269 条能抽出候选 Mathlib 标识符，268 条有 have 块（共 1255 块），所以 master 的 >=40 / >=30 / >=50 三条断言从静态分布看能满足；所有轨迹都经真实 REPL 校验（失败即跳过，不造假）。ExactReplPool 用 queue+lock，12 线程安全；合成 pool 在 finally 关闭。prefix_messages 拼进 base_msgs 且 active_mask 全 False、golden_records 仅非前缀轨迹导出、Preflight #2c 前缀 logprob 误差 <0.05 的写法都正确。
+3) 显存门禁：effective_gpu_batch_cap 对 12800→14、11264→26、RL 24、eval 26、Stage3 14 的取值和 shard 分配一致（4 卡时 RL 24 条/卡、eval 25 条/卡、Stage3 4 个子波）；Preflight #3 10,240/8,192 活跃 <48GiB、#4 B=14×7168 <60GiB 合理。
+4) 零泄漏：用同一 norm_stmt 本地复核，held_in(292)、sft_v6(1297)、v6_golden(59)、rl_pool_v6(475) 与 bench_eval50(50) 按 id 和 statement 归一化均 0 重叠；sft_v6 没有 statement 字段，运行时从 user 消息 ```lean 块提取的分支可用。
+
+非阻塞提示
+- Preflight #4 只测 14×7168 token，而 Phase 3 最坏预填是 14×11776（live 阈值 max_seq-1024），约为门禁的 1.6 倍；按 KV 和激活粗估仍在 80GB 内，但门禁偏保守，建议改成 14×11776 才真正覆盖最坏情况。
+- 远端 worker 失败/超时后 run_bench50_eval 仍按 len(outs) 算 mean，建议 eval 模式断言 len(outs)==50，避免部分结果误判冠军（v6.2 已提过，未修）。
+- Phase 3 没有 time_left 门禁：RL 在剩 2200s 时退出，而 Stage3 200 条×7 轮×5120 tok 在 B=14 下要跑 4 个子波，估计 30–50 分钟，有超出 5h BUDGET 的风险，可把 RL 停止阈值提高到 ~3000s。
+- 单卡退化时 problems_per_gen=4，但 n_cur=4+n_off3=4+n_oth3=2=10 > 4，会超额抽题（不崩，只是批更大更慢）。
+- 合成阶段 292 题×约 5 次 Lean 调用 / 12 并发，实际耗时可能不止文档写的 ~75s（估计 3–8 分钟），预算排期时留余量。
+
+把 load_lora_into 的 500 断言改掉（一行）即可重提；需要我复核改后的版本，直接再发一次请求，追问同一件事加 tickey ask -c。
+Uploaded /workspace/inbox/2612221313-7ff9/tickey_v7_curriculum_cispo.sh (9 KB, sha256 894d22cbbac4…)
+Uploaded /workspace/inbox/2612221313-7ff9/qwen35_core.py (34 KB, sha256 f264f604035e…)
+Uploaded /workspace/inbox/2612221313-7ff9/v7_synth_official.py (21 KB, sha256 021cffe58bf8…)
+Uploaded /workspace/inbox/2612221313-7ff9/master_v7_curriculum_cispo.py (41 KB, sha256 07dcb8d9658a…)
+Uploaded /workspace/inbox/2612221313-7ff9/rl_worker_daemon.py (5 KB, sha256 92b17a857d38…)

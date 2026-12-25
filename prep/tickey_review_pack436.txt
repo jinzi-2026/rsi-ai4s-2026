@@ -1,0 +1,16 @@
+我已核对附件：文件大小 7265B，sha256=6b1b3b46…215425，与来件一致；全程仅做静态阅读，没有运行脚本、没有启动沙箱、没有联网，也没有提交任何作业。
+
+四项必查项均满足：
+1) `set -u; set +e; set +o pipefail` 位于第 18–20 行，顺序和写法都正确，且脚本使用纯 LF 换行。
+2) `trap cleanup EXIT`（第 81 行）在启动心跳子进程之前就已挂好；cleanup 内先执行 `kill "$HEARTBEAT_PID"`，再执行 `wait`，然后把各阶段的 rc 变量（apt/elan/win_dl/ws/smoke/pack）连同 elapsed_seconds 写入 `$OUTROOT/exit_codes.json`，最后执行 `sync`。心跳部分用子 shell 循环，并向 `$JOB_START_EPOCH` 导出时间基准，逻辑自洽。
+3) OUTVAR 会从环境变量中匹配 `*_OUTPUT_DIR` 取出变量名，再用 `${!OUTVAR}` 取它的值；如果没有匹配到，就回退到 `/trisol/output`。随后脚本执行 `mkdir -p` 和 `export OUTROOT`，并在第 202–218 行扫描 OUTROOT 下所有文件，生成带 size_bytes 与 sha256 的 manifest.json（生成时跳过 manifest.json 自身），这一步排在打包之后，因此哈希对应的是最终文件。
+4) 脚本末尾以 `exit 0` 结束（第 221 行），符合要求。
+
+不构成阻断、但建议顺手修的点（P1/P2）：
+- 顺序问题：manifest.json 在脚本末尾生成，而 exit_codes.json 由 EXIT trap 写入，所以 manifest.json 不会包含 exit_codes.json，清单与最终目录内容不完全一致。如果要让 manifest 覆盖全部产物，需要在写完 exit_codes 之后再生成或重新生成 manifest。
+- Windows 包下载失败未被当作失败：循环里只要求 curl rc=0 且体积大于 200MB 才把 WIN_DL_RC 置 0；失败时会留下一个不完整或部分下载的 `$WIN_OUT`，脚本不会删除它，而且不检查 WIN_DL_RC 就继续打包，结果这个坏文件会被写进 manifest，作业仍然以 0 退出。建议下载失败时删除 `$WIN_OUT`，或者让 PACK_RC 或退出码反映该情况。
+- 资产命名〔待确认〕：Lean 官方发行页的 Windows 资产通常是 `.zip`（Linux、mac 才用 `.tar.zst`），脚本写的是 `lean-4.36.0-windows.tar.zst`；按照本轮禁止联网的约束我没有实测，如果两条回退 URL 都返回 404，就会走到上一条所述的静默失败。
+- `lake build REPL/repl` 和 REPL 的 `v4.36.0` tag 是否存在〔待确认〕（受本轮禁网约束未验证）；另外 OUTVAR 匹配到多个变量时只取第一个，如果变量值为空，就会拼出错误路径（在 `set +e` 下静默继续）。
+- 只设置了 EXIT trap，没有设置 TERM/INT trap；作业被外部终止时，bash 可能不会执行 EXIT trap，于是 exit_codes.json 就不会生成。
+
+VERDICT: PASS

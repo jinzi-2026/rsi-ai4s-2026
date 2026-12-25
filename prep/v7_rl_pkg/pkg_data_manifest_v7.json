@@ -1,0 +1,13 @@
+{
+  "held_in_official_293_count": 292,
+  "v6_onpolicy_golden_count": 59,
+  "parser_proofs_with_mathlib_idents": 269,
+  "parser_proofs_with_have_by_blocks": 268,
+  "parser_total_have_by_blocks": 1255,
+  "bench_eval50_tasks": 50,
+  "zero_leakage_verified_against": [
+    "official_test_100",
+    "minif2f_test_226",
+    "bench_eval50_50"
+  ]
+}

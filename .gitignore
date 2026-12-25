@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.zip
+*.safetensors
+*.pt
+*.bin
+credentials.json
+.env
+*.key
+*.pem
+swanlog/
+data/
+outputs/
+pulled_mathlib436/

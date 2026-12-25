@@ -1,0 +1,9 @@
+{
+  "save_name": "lean-prover-cispo-v5-64k",
+  "from_state": "trio://run_p910ds7i3pbw/weights/lean-prover-sft-v5-64k",
+  "sampler_uri": "trio://run_yyfytsyhf6u4/sampler_weights/lean-prover-cispo-v5-64k",
+  "swanlab_url": "https://swanlab.cn/@xingyuan/rsi-ai4s-2026-lean/runs/cfm802ys",
+  "sft_swanlab_url": "https://swanlab.cn/@xingyuan/rsi-ai4s-2026-lean/runs/609yms3o",
+  "steps": 12,
+  "elapsed_seconds": 2390.2
+}

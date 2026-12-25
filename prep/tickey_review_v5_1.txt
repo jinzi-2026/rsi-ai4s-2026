@@ -1,0 +1,16 @@
+VERDICT: PASS
+
+v5.1 can be submitted as is. I only reviewed it this round and submitted no job. I didn't recompute the sha256, so the review covers the text you sent.
+
+**What I checked:**
+- **Indentation fix is correct.** static_check still checks the de-indented body but returns the original `proof.rstrip()`, which keeps the leading line break and the original indentation. make_src reattaches it with `":= by" + body` inside a lambda, so backslashes in the proof aren't treated as escapes. This is the same change I tested on Lean 4.36.0 last round, where multi-line `have` blocks and `·` branches all returned rc=0.
+- **A/B test logic is correct.** Each of the 20 diagnostic samples runs once with the flag and once without. If no-flag gets more passes, it uses no flag. If both get 0, it falls back to no flag and the 50-item breaker still stops the run. verify_one returns the same 6 fields on every path, and the 6 fields from load_rows line up with what main expects.
+- **Breaker, deadline and export are fine.** The 50-out-of-50-failed breaker, the 2h45m deadline, the exit_codes.json trap and the final `exit 0` all have no problems. After the breaker trips, the job waits at most about 90 s for in-flight items before it ends.
+
+**Suggested changes (not blocking):**
+1. **The A/B step runs one item at a time.** That's 40 Lean runs with a 90 s timeout each, so up to about 60 minutes in the worst case. Normally each run should take 10–20 s, so roughly 7–15 minutes. To speed it up, run the two arms in parallel with a ThreadPoolExecutor of 8 workers.
+2. **Timeouts may leave stray Lean processes.** On timeout, subprocess.run only kills `lake`. If lake starts Lean as a separate child process, that Lean keeps running and taking CPU, which can cause more timeouts. Two fixes: run `lake env printenv LEAN_PATH` once and then call `lean` directly, or use `start_new_session=True` and kill the whole process group on timeout.
+3. **HEADER still lacks `Topology` and `Rat`.** It's still `open Real Nat Finset BigOperators`. Goedel's usual header is `open BigOperators Real Nat Topology Rat`, and you should match whatever the parquet actually contains. Proofs that use that notation will fail for no reason. This only lowers the pass rate; nothing crashes.
+4. **The `static_ok` value in verify_summary.json is wrong when MAX_VERIFY > 0.** It records the count after truncation, so it doesn't match static_stats.json. It's only a reporting issue.
+
+After it runs, read ab_flag_test.json and diag_20.json first. They're what will show why v4 got ok=0. Use tickey ask -c for follow-up questions.

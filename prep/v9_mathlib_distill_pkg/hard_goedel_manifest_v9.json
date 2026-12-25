@@ -1,0 +1,37 @@
+{
+  "total_candidates_scored": 8546,
+  "selected": 1800,
+  "dropped_leak": 11,
+  "dropped_bad": 0,
+  "dropped_dup": 6654,
+  "dropped_already_in_sft_v6": 0,
+  "forbidden_counts": {
+    "blind_test": 100,
+    "minif2f_test": 226,
+    "bench_eval50": 50,
+    "official_train": 303
+  },
+  "proof_len_avg": 788.9,
+  "proof_len_median": 669,
+  "proof_len_p90": 1491,
+  "tag_counts": {
+    "sum": 823,
+    "Finset": 487,
+    "omega": 486,
+    "induction": 378,
+    "__pure_omega__": 196,
+    "Set.": 135,
+    "calc": 82,
+    "Nat.Prime": 61,
+    "aesop": 47,
+    "Matrix": 40,
+    "Continuous": 35,
+    "Complex.": 31,
+    "Polynomial": 26,
+    "ZMod": 17,
+    "Fintype": 2,
+    "Equiv": 1,
+    "prod": 1
+  },
+  "out_gz_bytes": 319649
+}

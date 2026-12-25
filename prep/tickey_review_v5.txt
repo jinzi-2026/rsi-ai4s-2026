@@ -1,0 +1,24 @@
+[12-20 19:17] 进展：已确认 Lean v4.36.0 和 Mathlib tag v4.36.0 都存在；静态审查发现一个疑似必改项（拼接证明时缩进被改坏，会让多行证明全部报错），正在装真实 Lean 4.36 核心库实测确认。
+
+VERDICT: BLOCK。有 1 个必改项，改完就能交。这一轮只做了审查，没有提交作业。
+
+**阻断项：拼回证明时把缩进改坏了，多行证明会全部报错**
+- 问题出在 static_check 和 make_src 两处。脚本先把 `:= by` 后面的证明首行缩进去掉，再给每行加 2 个空格。结果第一条 tactic 在第 2 列，后面的 tactic 都跑到了第 4 列。
+- Lean 会把第 4 列的那些行当成上一条 tactic 的续行。
+- 我在真实的 Lean 4.36.0 上测过（只有核心库，没装 Mathlib）。单行证明能过。多行的 have 块和 `·` 分支都失败，报错是 "unsolved goals" 加 "unexpected identifier; expected command"，`#print axioms` 里还会出现 sorryAx。
+- 改法（两处，改完同样的例子全部 rc=0）：
+  1. static_check 最后一行 `return True, body` 改成 `return True, proof.rstrip()`。这样仍用剥过缩进的 body 做静态检查，但交给 Lean 的是原文。
+  2. make_src 改成 `spliced = STMT_END.sub(lambda _m: ":= by" + body, stmt, count=1)`，删掉加空格的那一行。
+
+**建议改（不阻断）**
+- HEADER 里的 open 行最好和 parquet 里 full_proof 自带的文件头保持一致。Goedel 的常见写法是 `import Aesop` 加 `open BigOperators Real Nat Topology Rat`，具体以数据为准。现在少了 Topology 和 Rat，用到相关记号的证明会白白失败。
+- 用不用 --memory=6144 现在只看第 1 条样本。如果这条证明本身就是错的，两种写法都会 rc≠0，脚本会自动退到不加这个参数，不会出错，但 ab_flag_test.json 里只能看出两边都失败，看不出这个参数到底有没有影响。更稳的做法是两种写法各跑 20 条诊断样本，再按通过数来选。
+
+**已核实没问题的地方**
+- Lean v4.36.0 的 release 和 Mathlib 的 v4.36.0 tag 在 GitHub 上都存在。
+- 导出不会被跳过。平台外层执行的是 `bash 用户脚本; rc=$?; __tkx; exit $rc`，脚本末尾的 `exit 0` 能保证打包导出。
+- 50 条全失败就停的熔断、截止时间控制、exit_codes.json 的 trap、`set +e` / `set +o pipefail` 都没发现问题。
+
+上一版 v4 出现 ok=0，不能完全算在缩进上：单行证明本来不受影响，按理不会一条都不过。真正原因要看 v5.1 跑出来的 ab_flag_test.json 和 diag_20.json。
+
+补丁说明和我的测试脚本在 /workspace/out/lean436_v5_audit/，文件是 PATCH_v5_1.md 和 t.py，用 tickey get 下载。你那边还有一个审同一份脚本的请求（58a291e7）在跑，以这条结论为准就行。下次接着追问请用 tickey ask -c。

@@ -1,0 +1,9 @@
+{
+  "save_name": "lean-prover-v10-ultimate",
+  "base_model": "Qwen/Qwen3.5-4B:peft:256k",
+  "sampler_uri": "trio://run_09awjhu7waay/sampler_weights/lean-prover-v10-ultimate",
+  "state_uri": "",
+  "swanlab_url": "",
+  "steps_completed": 723,
+  "elapsed_seconds": 3862.0
+}

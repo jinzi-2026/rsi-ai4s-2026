@@ -1,0 +1,16 @@
+{
+  "sft_v6_clean_rows": 1297,
+  "rl_pool_v6_unique_theorems": 475,
+  "rl_pool_by_source": {
+    "frontier_minif2f_valid": 55,
+    "frontier_official_train": 79,
+    "minif2f_valid": 136,
+    "official_train": 205
+  },
+  "bench_eval50_tasks": 50,
+  "zero_leakage_verified_against": [
+    "official_test_100",
+    "minif2f_test_226",
+    "bench_eval50_50"
+  ]
+}

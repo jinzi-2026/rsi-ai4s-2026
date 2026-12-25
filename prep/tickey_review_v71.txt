@@ -1,0 +1,25 @@
+[12-22 21:21] Claude Code 账号不可用，改由 DSH（DeepSeek） 接着做
+
+VERDICT: PASS
+
+以下复核仅包括本地静态比对和 CPU 校验；未联网、未启动沙箱、未提交作业。新文件与 v7 旧包（uploads_v70/v7_rl_pkg）逐行 diff，结论如下。
+
+文件核对
+- qwen35_core.py：34379B，sha256=3b74ddde14d1dae81268e415bebfd5ff22d3357e4550199bf09733f176e52008，纯 LF，py_compile 通过；仅 2 处改动（见下 1、2）。
+- master_v7_curriculum_cispo.py：42344B，sha256=51080060960f610bb5c71d64dec6ef053983ed522b39d58c8e01201740892ede，纯 LF，py_compile 通过；仅 4 处改动（见下 2、3、4）。
+- tickey_v7_curriculum_cispo.sh 及 rl_worker_daemon.py、v7_synth_official.py、数据文件均未重传，沿用上一轮已核版本。
+
+四个修复点复核
+1) 阻断项已修：load_lora_into 改为 `assert matched == len(st) and matched > 0`。save_lora_atomic 保存的是 requires_grad 的 LoRA 参数（即 32 层混合架构的 496 个键），加载时以同一套 named_parameters 精确核对；键集完全一致时 matched=496==len(st) 通过；若出现键不匹配（例如 rank 或 target 变化）或全零张量，会立即报错，符合预期。
+2) 批大小与长序列覆盖：effective_gpu_batch_cap 在总序列长度 >11500 时上限从 14 改为 13；Preflight #4 改为实测 B=13×最坏预填 11776（11264/11520/11776 三档，等于 max_seq−1024），阈值 68 GiB，并在之后 del batch_prompts + empty_cache。Stage 3 传 max_gpu_batch=14、max_seq=12800，经两处门禁后实际 B=13，4 卡各 50 条（52/52/48/48 条轨迹）仍为 4 个子波，没有多出子波；RL（11264→cap 26，请求 24）和 bench50（11264→26）的行为不变；RL 每批 24 条是 group_size 6 的整数倍，组内奖励不会被切批破坏，Stage 3 attempts=4 与 B=13 无法整除，但 eval 的每次尝试独立计分，没有影响。
+3) 防止部分分片被误判：run_bench50_eval 中新增 `assert len(outs) == len(bench_eval50)`，位于 dispatch 之后、聚合之前；本地核实 bench_eval50.jsonl 恰好 50 行 50 个唯一 id；该函数只用于 50 题计分，不用于 RL 抽题，因此不会误伤其他调用；远端 worker 失败时，results 会按原样 fail-loudly，避免用部分结果判冠军。
+4) Stage 3 时间与抽题：RL 退出条件中的余量从 2200s 改为 3000s（循环首检查 + 日志文案一致）；n_cur/n_off3/n_oth3 改为 max(1, …) 且总和严格等于 problems_per_gen——本地枚举 4/8/12/16/20/32 各档以及 gen≤5 和 gen>5 两个阶段，总和均精确等于 problems_per_gen（4 卡时仍为 16=6+6+4 或 4+8+4）；用于抽题的三个池子在运行时大小足够（other_tier3=270、official_tier3=205、合成 curricula≥50），_draw_from 在空池或耗尽时也安全；即使一次 RL 迭代都没跑，Phase 0 已 promote 出 best_overall.pt，Phase 3 加载时不会缺文件。
+
+非阻塞提示（不影响本次通过）
+- 文档字符串和注释仍写着旧口径：qwen35_core.py 开头和 master 顶部注释写 `<= 14`、`B=14 x 7,168` 和 Phase 3 `safe B=14`；load_qwen35_text_lora 文档写返回三元组，实际是二元组加 `_warm_info` 属性。这些都只是文案。
+- Preflight #4 的时间开销变大（13×11776 相对于原来的 14×7168，预填 tokens 约 1.4 倍），将多占用几十秒到一两分钟；5h 预算下无影响。
+- 68 GiB 门禁按 80GB A100 留约 10GiB 余量（权重约 8GiB，加上优化器状态和 CUDA 上下文），风险可控；如果真卡在 68–79 之间，会触发前置断言并退出，不会静默 OOM。
+
+两份文件可以直接提交。后续同一件事追问加 tickey ask -c。
+Uploaded /workspace/inbox/2612221321-c5df/qwen35_core.py (34 KB, sha256 3b74ddde14d1…)
+Uploaded /workspace/inbox/2612221321-c5df/master_v7_curriculum_cispo.py (41 KB, sha256 51080060960f…)
