@@ -1,28 +1,26 @@
 """Validate trajectories.jsonl (expected=800), build compliant materials.zip,
 verify size/schema/no-secrets, and optionally upload via rsijudge.
 
-Usage:
-  D:\\miniconda3\\python.exe -u -X utf8 pack_and_upload_materials.py `
-      --round-dir "D:\\vibe math\\rsi-ai4s-2026\\handoff\\ai4s-kit\\outputs\\lean_prover\\<round_id>" `
-      --model-id "trio://.../sampler_weights/lean-prover-sft-v2" `
-      --swanlab "https://swanlab.cn/@xingyuan/rsi-ai4s-2026-lean/runs/..." `
-      --training-data "官方 train.jsonl 303 题（重复 2 次 = 606 条）+ 公开 Goedel-Workbook-Proofs 清洗去重子集 600 条（共 1,206 条 OpenAI function-calling 轨迹），未使用任何外部模型对测试题采样或蒸馏，未使用 test.jsonl。" `
-      [--upload] [--note "Baseline LoRA SFT v2 on Qwen3.5-4B:peft:256k"]
+Example (PowerShell, local packaging only)
+  python -u -X utf8 pack_and_upload_materials.py `
+      --agent v11 --round-dir "outputs/lean_prover/<round_id>" `
+      --model-id "<actual sampler URI>" --swanlab "<actual run URL>" `
+      --training-data "<describe the actual training data>"
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import zipfile
 from pathlib import Path
 
 from rsijudge.platform import check_materials_meta
-from rsijudge.trajectory import validate_trajectories
+from check_round import audit, records
 
 HERE = Path(__file__).resolve().parent
-AGENT_DIR = HERE / "agent_v1"
 SECRET_RE = re.compile(r"(sk-[A-Za-z0-9]{20,}|trio_[A-Za-z0-9_-]{16,}|PYTRIO_API_KEY\s*=\s*['\"][^'\"]+['\"])")
 
 
@@ -32,7 +30,8 @@ def main() -> int:
     ap.add_argument("--model-id", required=True)
     ap.add_argument("--swanlab", action="append", required=True, help="SwanLab run URL(s); first one is passed to --swanlab on upload")
     ap.add_argument("--training-data", required=True)
-    ap.add_argument("--expected", type=int, default=800)
+    ap.add_argument("--expected", type=int, choices=[800], default=800)
+    ap.add_argument("--agent", choices=["v1", "v11"], required=True, help="Agent actually used in this round")
     ap.add_argument("--note", default=None)
     ap.add_argument("--upload", action="store_true")
     args = ap.parse_args()
@@ -43,20 +42,29 @@ def main() -> int:
     if not traj_path.is_file():
         raise FileNotFoundError(f"Missing trajectories.jsonl: {traj_path}")
 
-    # 1. Official rsijudge validate
-    errs = validate_trajectories(traj_path, expected=args.expected)
-    if errs:
-        for e in errs[:20]:
-            print("VALIDATE ERROR:", e)
-        raise RuntimeError(f"validate_trajectories failed with {len(errs)} error(s)")
+    report = audit(round_dir)
+    if not report["ok"]:
+        raise RuntimeError(f"Round incomplete or invalid: {report}")
+    agent_dir = HERE / f"agent_{args.agent}"
+    config_path = round_dir / "inference.json"
+    config = None
+    if args.agent == "v11":
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        digest = hashlib.sha256((agent_dir / "run.py").read_bytes()
+                                + (agent_dir / "prompts/system.md").read_text(encoding="utf8").encode()).hexdigest()
+        if config.get("code_and_prompt_sha256") != digest or config["model_id"] != args.model_id:
+            raise RuntimeError("Agent, prompt or model changed since evaluation")
+    elif config_path.exists():
+        raise RuntimeError("This directory contains a V11 inference config")
 
-    # 2. Verify model_id in trajectories matches declared --model-id
     models_in_traj = set()
     submitted_non_empty = 0
-    for ln in traj_path.read_text(encoding="utf-8").splitlines():
-        if not ln.strip():
-            continue
-        rec = json.loads(ln)
+    for rec in records(traj_path):
+        meta = rec.get("meta") or {}
+        if config is not None and any(meta.get(k) != config[k] for k in ("model_id", "sampling", "agent")):
+            raise RuntimeError("Trajectory and inference config disagree")
+        if config is None and (meta.get("agent") or {}).get("version") == "v11":
+            raise RuntimeError("V11 trajectories require --agent v11")
         models_in_traj.add(rec.get("model_id"))
         if rec.get("submission") and rec["submission"].get("proof"):
             submitted_non_empty += 1
@@ -70,21 +78,23 @@ def main() -> int:
         "training_data": args.training_data,
     }
 
-    # 3. Scan agent_v1 files for accidental secrets
-    agent_files = [p for p in sorted(AGENT_DIR.rglob("*")) if p.is_file() and "__pycache__" not in p.parts]
+    # Include only source code and static prompts.
+    agent_files = [p for p in sorted(agent_dir.rglob("*")) if p.is_file() and p.suffix in {".py", ".md"}]
     for p in agent_files:
         txt = p.read_text(encoding="utf-8", errors="replace")
         if SECRET_RE.search(txt):
             raise RuntimeError(f"Potential secret detected in {p} — aborting!")
 
     # 4. Pack materials.zip
-    zip_path = round_dir / "materials.zip"
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    zip_path = round_dir / f"materials-{args.agent}.zip"
+    with zipfile.ZipFile(zip_path, "x", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(traj_path, arcname="trajectories.jsonl")
         zf.writestr("materials.json", json.dumps(materials_meta, ensure_ascii=False, indent=2))
         for p in agent_files:
-            rel = p.relative_to(AGENT_DIR).as_posix()
+            rel = p.relative_to(agent_dir).as_posix()
             zf.write(p, arcname=f"agent/{rel}")
+        if config is not None:
+            zf.write(config_path, arcname="agent/inference.json")
         folded_path = round_dir / "folded_requests.jsonl"
         if folded_path.is_file():
             zf.write(folded_path, arcname="agent/folded_requests.jsonl")

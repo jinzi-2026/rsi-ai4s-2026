@@ -12,3 +12,6 @@ swanlog/
 data/
 outputs/
 pulled_mathlib436/
+eval_outputs/
+.pytest_cache/
+*.jsonl
