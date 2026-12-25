@@ -5,13 +5,12 @@ Without `--run`, runs a local `--dry-run` showing sample counts, char/token esti
 step counts, and sanity checks with ZERO network calls and ZERO billing.
 
 Usage (dry-run, free):
-  D:\\miniconda3\\python.exe -X utf8 pytrio_sft_train.py `
+  python -X utf8 pytrio_sft_train.py `
       --data data/sft_mix_v1/train_mix_2k.jsonl `
       --tools data/sft_mix_v1/tools.json
 
 Usage (real training on PyTRiO — consumes PyTRiO credits):
-  . "D:\\vibe math\\rsi-ai4s-2026\\prep\\set_pytrio_env.ps1" -Direct
-  D:\\miniconda3\\python.exe -X utf8 pytrio_sft_train.py `
+  python -X utf8 pytrio_sft_train.py `
       --run `
       --model "Qwen/Qwen3.5-4B:peft:256k" `
       --data data/sft_mix_v1/train_mix_2k.jsonl `
@@ -30,13 +29,6 @@ import random
 import time
 import tomllib
 from pathlib import Path
-
-for _proxy_k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"):
-    os.environ.pop(_proxy_k, None)
-if not os.environ.get("PYTRIO_API_KEY"):
-    _pytrio_cfg = Path.home() / ".pytrio" / "config.toml"
-    if _pytrio_cfg.is_file():
-        os.environ["PYTRIO_API_KEY"] = tomllib.loads(_pytrio_cfg.read_text(encoding="utf-8")).get("api_key", "")
 
 DEFAULT_MODEL = "Qwen/Qwen3.5-4B:peft:256k"
 
@@ -170,6 +162,16 @@ def build_assistant_masked_datum(
     )
 
 
+def row_tools(row, tools):
+    names = row.get("tool_names")
+    if names is None:
+        return tools
+    offered = [t for t in tools if t["function"]["name"] in names]
+    if not offered or {t["function"]["name"] for t in offered} != set(names):
+        raise ValueError(f"Bad tool menu in {row.get('id')}")
+    return offered
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", required=True, help="OpenAI tool-call SFT JSONL")
@@ -203,7 +205,7 @@ def main() -> int:
     for r in rows:
         src = r.get("source", "unknown")
         sources[src] = sources.get(src, 0) + 1
-        p_txt, r_txt = render_fallback_text(r["messages"], tools)
+        p_txt, r_txt = render_fallback_text(r["messages"], row_tools(r, tools))
         est_tokens.append((len(p_txt) + len(r_txt)) // 2.3)
 
     total_est_toks = int(sum(est_tokens)) * args.epochs
@@ -232,6 +234,10 @@ def main() -> int:
         print("\nDry-run OK. Re-run with `--run` when ready to spend PyTRiO credits.")
         return 0
 
+    if not os.environ.get("PYTRIO_API_KEY"):
+        cfg = Path.home() / ".pytrio" / "config.toml"
+        if cfg.is_file():
+            os.environ["PYTRIO_API_KEY"] = tomllib.loads(cfg.read_text(encoding="utf-8")).get("api_key", "")
     import pytrio
 
     swan = None
@@ -248,11 +254,11 @@ def main() -> int:
         description=f"rsi-ai4s-2026 lean_prover SFT ({len(rows)} rows, {total_steps} steps)",
     )
     tokenizer = tc.get_tokenizer()
-    adam = pytrio.AdamParams(learning_rate=args.lr, beta1=0.9, beta2=0.95, weight_decay=0.01, grad_clip_norm=1.0)
-
     step = 0
     t0 = time.time()
     last_mid_sampler_uri = ""
+    checkpoints = []
+    interrupted = False
     try:
         for ep in range(args.epochs):
             rng.shuffle(rows)
@@ -262,9 +268,11 @@ def main() -> int:
                 batch_rows = rows[start : start + args.batch_size]
                 batch = []
                 for r in batch_rows:
-                    d = build_assistant_masked_datum(tokenizer, r["messages"], tools, args.max_len)
+                    d = build_assistant_masked_datum(tokenizer, r["messages"], row_tools(r, tools), args.max_len)
                     if d is not None:
                         batch.append(d)
+                    elif "tool_names" in r:
+                        raise ValueError(f"No supervised tokens or sample too long: {r['id']}")
                 if not batch:
                     continue
 
@@ -306,15 +314,20 @@ def main() -> int:
                         tc.save_state(ckpt_name, overwrite=True).result()
                     s_mid = tc.save_weights_for_sampler(ckpt_name).result()
                     last_mid_sampler_uri = getattr(s_mid, "path", str(s_mid))
+                    checkpoints.append({"step": step, "sampler_uri": last_mid_sampler_uri})
                     print(f"Saved mid sampler checkpoint: {ckpt_name} -> {last_mid_sampler_uri}", flush=True)
     except Exception as exc:
+        interrupted = True
         print(f"[WARN] Training loop interrupted at step {step}/{total_steps}: {type(exc).__name__}: {exc}", flush=True)
         if step < max(15, total_steps // 2):
             raise
         print(f"[RECOVERY] Step {step} >= {max(15, total_steps // 2)}; attempting final sampler save...", flush=True)
         time.sleep(3.0)
 
+    if step == 0:
+        raise RuntimeError("No optimizer steps completed")
     state_res = None
+    sampler_step = step
     if args.save_state:
         state_res = tc.save_state(args.save_name, overwrite=True).result()
         print("STATE CHECKPOINT:", state_res, flush=True)
@@ -326,6 +339,7 @@ def main() -> int:
         if not last_mid_sampler_uri:
             raise
         final_sampler_uri = last_mid_sampler_uri
+        sampler_step = checkpoints[-1]["step"]
         print(f"[RECOVERY] Using last mid sampler checkpoint due to {save_exc}: {final_sampler_uri}", flush=True)
     swan_url = ""
     if swan is not None:
@@ -339,10 +353,16 @@ def main() -> int:
             "state_uri": getattr(state_res, "path", str(state_res)) if state_res is not None else "",
             "swanlab_url": swan_url,
             "steps_completed": step,
+            "sampler_step": sampler_step,
+            "interrupted": interrupted,
+            "checkpoints": checkpoints,
             "elapsed_seconds": round(time.time() - t0, 1),
         }
         Path(args.out_meta).write_text(json.dumps(meta_out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print("WROTE META:", args.out_meta, flush=True)
+    if interrupted or sampler_step != step:
+        print("Recovered a partial checkpoint. Check metadata before evaluation.", flush=True)
+        return 2
     return 0
 
 
