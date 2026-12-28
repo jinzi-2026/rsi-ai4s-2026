@@ -29,6 +29,8 @@ SYSTEM_PROMPT = (HERE / "prompts/system.md").read_text(encoding="utf8")
 PROVED_REMINDER = base.PROVED_REMINDER
 BUDGET_REMINDER = base.BUDGET_REMINDER
 LOG_LOCK = Lock()
+REVISION = "12.1"
+THINKING_POLICY = "brief_on_missing_proved_or_final_retry"
 
 
 def system_prompt(budget=DEFAULT_BUDGET):
@@ -126,6 +128,7 @@ class Progress:
     pause_query: bool = False
     compact: bool = False
     brief: bool = False
+    visible_since: int = 2
     last_problem: str = ""
     last_hint: str = ""
 
@@ -170,7 +173,6 @@ class Progress:
         self.history.append((kind, issue))
         self.pause_query = kind == "invalid" or (kind != "name" and duplicate)
         self.compact = duplicate or kind == "invalid" or again
-        self.brief = kind == "invalid" or duplicate
         if duplicate or again:
             self.pivots += 1
             marker = "同一份证明已经检查失败" if duplicate else "首错仍然没有变化"
@@ -204,17 +206,20 @@ def context(messages, state, final):
     starts = [i for i, m in enumerate(messages) if m["role"] == "assistant"]
     if not starts:
         return list(messages)
-    if state.compact and not final and messages[-1]["role"] == "user":
-        # Include the current error but stop priming the model with a repeated full block.
-        return [messages[0], {**messages[1], "content": messages[1]["content"] + "\n\n" + messages[-1]["content"]}]
     if state.proved:
         for i in reversed(starts):
             if any(c["function"]["name"] == "lean_check" and
                    as_object(c["function"]["arguments"]).get("proof") == state.proved
                    for c in messages[i].get("tool_calls", [])):
                 return messages[:2] + messages[i:]
+    if state.compact and messages[-1]["role"] == "user":
+        # The pivot survives subsequent turns, including the budget transition.
+        # Never feed a dropped malformed block back into the next repair prompt.
+        state.visible_since = len(messages)
+        return [messages[0], {**messages[1], "content": messages[1]["content"] + "\n\n" + messages[-1]["content"]}]
+    starts = [i for i in starts if i >= state.visible_since]
     keep = 2 if final else 3
-    return messages[:2] + messages[starts[-keep]:] if len(starts) > keep else list(messages)
+    return messages[:2] + messages[starts[max(0, len(starts) - keep)]:] if starts else messages[:2]
 
 
 def record_request(path, task_id, attempt, turn, request, tools, cap, options):
@@ -300,6 +305,7 @@ def make_solve(client, args, env):
         def save():
             sent = (task.answer or {}).get("proof")
             task.save_messages(messages, tools=tools, stats={
+                "revision": REVISION, "model_id": args.model,
                 "model_calls": len(requests), "requests": requests,
                 "max_input_tokens": max((r["estimated_input"] for r in requests), default=0),
                 "truncated_replies": sum(r["finish"] == "length" for r in requests),
@@ -453,7 +459,8 @@ def main() -> None:
             "agent": {
                 "soft_tool_budget": args.soft_tool_budget,
                 "version": "v12",
-                "thinking_policy": "off" if args.no_thinking else "brief_on_invalid_repeat_missing_proved_or_final_retry",
+                "revision": REVISION,
+                "thinking_policy": "off" if args.no_thinking else THINKING_POLICY,
                 "max_turns": args.max_turns,
                 "context_window": args.context_window,
                 "context_limit": args.context_limit,

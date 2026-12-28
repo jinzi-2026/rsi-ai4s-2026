@@ -16,6 +16,7 @@ from build_v12 import OUT, QUOTAS
 from build_v11 import key, OUT as V11
 from collections import Counter
 import pack_and_upload_materials as pack
+import paired_weights
 
 
 ERROR = {"status": "error", "messages": [
@@ -75,6 +76,32 @@ def run_case(seq, path=None, *, budget=12, max_turns=20, real_env=None, problem=
 
 
 class V12Tests(unittest.TestCase):
+    def test_disjoint_frozen_pairs(self):
+        pairs, hashes = paired_weights.paired_split(V11 / "eval60/train.jsonl")
+        pilot = {r["id"] for r in records(V11 / "smoke12/train.jsonl")}
+        self.assertEqual(len(pairs), 96)
+        self.assertEqual(set(hashes), {"v11", "v12"})
+        for i in range(0, 96, 2):
+            a, b = pairs[i:i+2]
+            problem, arm = a["id"].rsplit("_", 1)
+            self.assertNotIn(problem, pilot)
+            self.assertEqual(arm, "v12" if i % 4 else "v11")
+            self.assertEqual(b["id"], problem + ("_v11" if arm == "v12" else "_v12"))
+            self.assertEqual(a, {**b, "id": a["id"]})
+
+    def test_training_label_digests_match_submission_and_check(self):
+        from audit_v12_labels import label
+        row = {"statement":"theorem demo : 0 = 0 := by sorry", "id":"demo"}
+        def target(name, arg):
+            action = {"function":{"name":name,"arguments":json.dumps(arg)}}
+            return label({**row, "messages":[{"tool_calls":[action]}]})
+        self.assertEqual(target(*OK), target(*SUBMIT))
+        self.assertEqual(target(*QUERY)[1], "lean_query")
+        with self.assertRaises(ValueError):
+            target("submit", {"proof":"sorry"})
+        with self.assertRaises(ValueError):
+            target("lean_query", {"code":"#check Eq.refl\n#check False"})
+
     def test_repeated_proof_changes_view_keeps_official_call_and_raw_history(self):
         rec, req = run_case([BAD, BAD, OK, SUBMIT])
         self.assertEqual(rec["stats"]["repeat_checks"], 1)
@@ -83,8 +110,9 @@ class V12Tests(unittest.TestCase):
         self.assertIn("第 2 行", req[1]["messages"][-1]["content"])
         self.assertIn("同一份证明", req[2]["messages"][-1]["content"])
         self.assertEqual(len(req[2]["messages"]), 2)
-        self.assertEqual(req[2]["extra_body"], {"enable_thinking": False})
+        self.assertIsNone(req[2]["extra_body"])
         self.assertEqual(req[3]["tools"][0]["function"]["name"], "submit")
+        self.assertEqual(req[3]["extra_body"], {"enable_thinking": False})
         self.assertTrue(rec["stats"]["submitted_proved_verbatim"])
 
     def test_proof_indentation_and_independent_histories(self):
@@ -114,18 +142,35 @@ class V12Tests(unittest.TestCase):
         self.assertEqual(rec["stats"]["truncated_replies"], 1)
         self.assertEqual(req[1]["extra_body"], {"enable_thinking": False})
         self.assertIn("参数", req[2]["messages"][-1]["content"])
+        self.assertIsNone(req[2]["extra_body"])
         self.assertEqual(rec["messages"][2]["reasoning_content"], "trace")
         self.assertTrue(rec["stats"]["submitted_proved_verbatim"])
 
-    def test_reasoning_only_turn_returning_to_visible_history(self):
+    def test_reasoning_only_turn_stays_out_of_visible_history(self):
         rec, req = run_case([EMPTY, BAD, OK, SUBMIT])
         self.assertEqual(rec["messages"][2]["content"], "")
         self.assertEqual(rec["messages"][2]["reasoning_content"], "trace")
-        self.assertEqual(req[2]["messages"][2]["content"], "(no visible output)")
+        self.assertEqual(req[2]["messages"][2]["tool_calls"][0]["id"], "id_2")
+        self.assertEqual(agent.transport_view([rec["messages"][2]])[0]["content"], "(no visible output)")
+        self.assertEqual(rec["messages"][2]["content"], "")
         for sent in req:
             for msg in sent["messages"]:
                 self.assertTrue(msg.get("content") or msg.get("tool_calls"))
                 self.assertNotIn("reasoning_content", msg)
+
+    def test_invalid_block_stays_dropped_after_repair_and_budget(self):
+        rec, req = run_case([("lean_check", '{"proof":'), BAD, SUBMIT], budget=2)
+        self.assertEqual(len(req[1]["messages"]), 2)
+        self.assertIsNone(req[1]["extra_body"])
+        self.assertEqual(req[2]["messages"][2]["tool_calls"][0]["id"], "id_2")
+        self.assertEqual(rec["messages"][2]["tool_calls"][0]["function"]["arguments"], '{"proof":')
+        self.assertEqual(rec["stats"]["revision"], "12.1")
+
+    def test_repeat_then_lookup_retains_only_new_turn(self):
+        rec, req = run_case([BAD, BAD, QUERY, OK, SUBMIT])
+        self.assertEqual(req[3]["messages"][2]["tool_calls"][0]["id"], "id_3")
+        self.assertEqual(req[4]["messages"][2]["tool_calls"][0]["id"], "id_4")
+        self.assertTrue(rec["stats"]["submitted_proved_verbatim"])
 
     def test_no_automatic_submission(self):
         rec, _ = run_case([OK, EMPTY, EMPTY], max_turns=1)
