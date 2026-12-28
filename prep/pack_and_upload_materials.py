@@ -18,7 +18,7 @@ import zipfile
 from pathlib import Path
 
 from rsijudge.platform import check_materials_meta
-from check_round import audit, records
+from check_round import audit, records, verify_v12_inputs
 
 HERE = Path(__file__).resolve().parent
 SECRET_RE = re.compile(r"(sk-[A-Za-z0-9]{20,}|trio_[A-Za-z0-9_-]{16,}|PYTRIO_API_KEY\s*=\s*['\"][^'\"]+['\"])")
@@ -31,7 +31,7 @@ def main() -> int:
     ap.add_argument("--swanlab", action="append", required=True, help="SwanLab run URL(s); first one is passed to --swanlab on upload")
     ap.add_argument("--training-data", required=True)
     ap.add_argument("--expected", type=int, choices=[800], default=800)
-    ap.add_argument("--agent", choices=["v1", "v11"], required=True, help="Agent actually used in this round")
+    ap.add_argument("--agent", choices=["v1", "v11", "v12"], required=True, help="Agent actually used in this round")
     ap.add_argument("--note", default=None)
     ap.add_argument("--upload", action="store_true")
     args = ap.parse_args()
@@ -48,14 +48,21 @@ def main() -> int:
     agent_dir = HERE / f"agent_{args.agent}"
     config_path = round_dir / "inference.json"
     config = None
-    if args.agent == "v11":
+    if args.agent in ("v11", "v12"):
         config = json.loads(config_path.read_text(encoding="utf-8"))
-        digest = hashlib.sha256((agent_dir / "run.py").read_bytes()
-                                + (agent_dir / "prompts/system.md").read_text(encoding="utf8").encode()).hexdigest()
+        if config["agent"]["version"] != args.agent:
+            raise RuntimeError("Agent version mismatch")
+        if args.agent == "v12":
+            from agent_v12.run import fingerprint
+            digest = fingerprint()
+            verify_v12_inputs(round_dir)
+        else:
+            digest = hashlib.sha256((agent_dir / "run.py").read_bytes()
+                                    + (agent_dir / "prompts/system.md").read_text(encoding="utf8").encode()).hexdigest()
         if config.get("code_and_prompt_sha256") != digest or config["model_id"] != args.model_id:
             raise RuntimeError("Agent, prompt or model changed since evaluation")
     elif config_path.exists():
-        raise RuntimeError("This directory contains a V11 inference config")
+        raise RuntimeError("This directory contains a versioned inference config")
 
     models_in_traj = set()
     submitted_non_empty = 0
@@ -63,8 +70,8 @@ def main() -> int:
         meta = rec.get("meta") or {}
         if config is not None and any(meta.get(k) != config[k] for k in ("model_id", "sampling", "agent")):
             raise RuntimeError("Trajectory and inference config disagree")
-        if config is None and (meta.get("agent") or {}).get("version") == "v11":
-            raise RuntimeError("V11 trajectories require --agent v11")
+        if config is None and (meta.get("agent") or {}).get("version") in ("v11", "v12"):
+            raise RuntimeError("Specify the agent version declared in the trajectories")
         models_in_traj.add(rec.get("model_id"))
         if rec.get("submission") and rec["submission"].get("proof"):
             submitted_non_empty += 1
@@ -79,8 +86,12 @@ def main() -> int:
     }
 
     # Include only source code and static prompts.
-    agent_files = [p for p in sorted(agent_dir.rglob("*")) if p.is_file() and p.suffix in {".py", ".md"}]
-    for p in agent_files:
+    agent_files = {p.relative_to(agent_dir).as_posix(): p for p in sorted(agent_dir.rglob("*"))
+                   if p.is_file() and p.suffix in {".py", ".md"}}
+    if args.agent == "v12":
+        for name in ("run.py", "prompts/system.md"):
+            agent_files["agent_v11/" + name] = HERE / "agent_v11" / name
+    for p in agent_files.values():
         txt = p.read_text(encoding="utf-8", errors="replace")
         if SECRET_RE.search(txt):
             raise RuntimeError(f"Potential secret detected in {p} — aborting!")
@@ -90,8 +101,7 @@ def main() -> int:
     with zipfile.ZipFile(zip_path, "x", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(traj_path, arcname="trajectories.jsonl")
         zf.writestr("materials.json", json.dumps(materials_meta, ensure_ascii=False, indent=2))
-        for p in agent_files:
-            rel = p.relative_to(agent_dir).as_posix()
+        for rel, p in agent_files.items():
             zf.write(p, arcname=f"agent/{rel}")
         if config is not None:
             zf.write(config_path, arcname="agent/inference.json")

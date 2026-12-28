@@ -1,4 +1,4 @@
-"""Offline check of the actual Qwen tokenizer, assistant labels and PyTRiO batches."""
+"""Offline check of the actual Qwen tokenizer, V11/V12 assistant labels and PyTRiO batches."""
 
 import argparse
 from collections import Counter
@@ -12,10 +12,10 @@ from pytrio_sft_train import load_jsonl, row_tools, build_assistant_masked_datum
 from build_v11 import OUT
 
 
-def verify(tokenizer_dir):
+def verify(tokenizer_dir, dataset=OUT):
     tokenizer = AutoTokenizer.from_pretrained(tokenizer_dir, local_files_only=True)
-    rows = load_jsonl(OUT / "train_sft.jsonl")
-    tools = json.loads((OUT / "tools.json").read_text(encoding="utf-8"))
+    rows = load_jsonl(dataset / "train_sft.jsonl")
+    tools = json.loads((dataset / "tools.json").read_text(encoding="utf-8"))
     active = Counter()
     data, lengths = [], []
     for r in rows:
@@ -60,4 +60,6 @@ def verify(tokenizer_dir):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("tokenizer_dir", type=Path, help="Local Qwen3.5-4B tokenizer directory")
-    print(json.dumps(verify(parser.parse_args().tokenizer_dir), indent=2))
+    parser.add_argument("--version", choices=("v11", "v12"), default="v11")
+    args = parser.parse_args()
+    print(json.dumps(verify(args.tokenizer_dir, OUT.parent / args.version), indent=2))

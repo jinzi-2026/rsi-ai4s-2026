@@ -13,7 +13,7 @@ import time
 from collections import Counter
 
 from rsijudge.trajectory import validate_trajectories
-from check_round import diagnostics
+from check_round import diagnostics, verify_v12_inputs
 
 HERE = Path(__file__).resolve().parent
 EVAL50_DIR = HERE / "data" / "bench_eval50"
@@ -83,7 +83,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
     ap.add_argument("--tag", required=True)
-    ap.add_argument("--agent", choices=["v1", "v11"], default="v1")
+    ap.add_argument("--agent", choices=["v1", "v11", "v12"], default="v1")
     ap.add_argument("--data-dir", type=Path, default=EVAL50_DIR)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--attempts", type=int, default=1)
@@ -122,8 +122,11 @@ def main():
     baseline = None
     if args.compare:
         baseline = json.loads(args.compare.read_text(encoding="utf8"))
-        if any(plan[k] != baseline[k] for k in ("split_sha256", "attempts", "max_tokens", "context_window")):
+        if any(plan[k] != baseline[k] for k in ("model", "split_sha256", "attempts", "max_tokens",
+                                                "context_window", "tool_budget")):
             ap.error("Incompatible reference scorecard")
+        if set(baseline["task_scores"]) != {str(r["id"]) for r in rows}:
+            ap.error("Reference task IDs do not match this split")
     if not args.execute:
         return
     if not os.environ.get("PYTRIO_API_KEY"):
@@ -163,14 +166,17 @@ def main():
         str(args.workers),
     ]
     start = time.monotonic()
-    proc = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, text=True, encoding="utf8", check=True)
+    proc = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, text=True, encoding="utf8")
     (out / "summary.log").write_text(proc.stdout, encoding="utf8")
+    proc.check_returncode()
     (trajectory,) = out.glob("lean_prover/train-*/trajectories.jsonl")
     report = {
         **plan,
         **scorecard(rows, args.attempts, read_summary(proc.stdout), trajectory),
         "elapsed_seconds": round(time.monotonic() - start, 2),
     }
+    if args.agent == "v12":
+        report["verified_model_inputs"] = verify_v12_inputs(trajectory.parent)
     if baseline:
         diffs = [s - baseline["task_scores"][k] for k, s in report["task_scores"].items()]
         report["paired"] = {

@@ -1,6 +1,7 @@
 """Read-only audit of the AI4S 2026 lean_prover round. Does not rebuild records."""
 
 import argparse
+import hashlib
 import json
 from collections import Counter
 from pathlib import Path
@@ -20,15 +21,20 @@ def diagnostics(row):
     stats = Counter()
     verified = set()
     queries = set()
+    proofs = set()
     for call in row["official_tool_calls"]:
         name = call["name"]
         stats[name] += 1
         if name not in ("lean_check", "lean_query"):
             continue
+        if name == "lean_check":
+            stats["invalid_checks"] += (call["output"].get("error") or {}).get("code") == "INVALID_ARGUMENT"
         raw = call["arguments"]
         try:
             args = json.loads(raw) if isinstance(raw, str) else raw
-        except ValueError:
+        except json.JSONDecodeError:
+            if name == "lean_check":
+                stats["malformed_check_json"] += 1
             continue
         if not isinstance(args, dict):
             continue
@@ -36,8 +42,13 @@ def diagnostics(row):
             query = args["code"].strip()
             stats["repeat_queries"] += query in queries
             queries.add(query)
-        if name == "lean_check" and call["output"].get("status") == "proved":
-            verified.add(args["proof"])
+        if name == "lean_check" and isinstance(args.get("proof"), str) and args["proof"].strip():
+            proof = args["proof"]
+            stats["repeat_checks"] += proof in proofs
+            proofs.add(proof)
+            if call["output"].get("status") == "proved":
+                verified.add(proof)
+    stats["distinct_checks"] = len(proofs)
     sent = (row.get("submission") or {}).get("proof")
     stats["checked_proved"] = int(bool(verified))
     stats["proved_not_copied"] = int(bool(verified) and sent not in verified)
@@ -46,6 +57,30 @@ def diagnostics(row):
     for k in ("model_calls", "truncated_replies", "context_overflow"):
         stats[k] = int(row["stats"].get(k, 0))
     return stats
+
+
+def verify_v12_inputs(folder):
+    """Match actual requests by content, including after a failed attempt and SDK resume."""
+    folder = Path(folder)
+    pending = set()
+    for row in records(folder / "trajectories.jsonl"):
+        requests = row["stats"]["requests"]
+        turns = sum(m["role"] == "assistant" for m in row["messages"])
+        if len(requests) != turns or turns != row["stats"]["model_calls"] or not turns:
+            raise ValueError("Model call count does not match the raw transcript")
+        for i, req in enumerate(requests, 1):
+            pending.add((row["task_id"], row["attempt"], i, req["input_sha256"]))
+    count = len(pending)
+    if not count:
+        raise ValueError("No V12 requests in the trajectories")
+    with (folder / "folded_requests.jsonl").open("rb") as f:
+        for line in f:
+            rec = json.loads(line)
+            pending.discard((rec["task_id"], rec["attempt"], rec["model_call"],
+                             hashlib.sha256(line).hexdigest()))
+    if pending:
+        raise ValueError(f"Missing or changed V12 model inputs: {len(pending)}")
+    return count
 
 
 def audit(folder):
